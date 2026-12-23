@@ -193,6 +193,7 @@ class LengthBucketedQueryEncoder(torch.nn.Module, EncoderProto):
                 msg = "The wrapped encoder must preserve [batch, sequence, embedding] shape."
                 raise ValueError(msg)
             # Write buckets directly in source order without retaining padded copies.
-            output[row_indices, left_crop:] = bucket_output
+            # Under autocast the encoder can return a lower precision than input_embeddings.
+            output[row_indices, left_crop:] = bucket_output.to(output.dtype)
 
         return output
