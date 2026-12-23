@@ -153,7 +153,7 @@ def test_sasrec_with_jagged_encoder_matches_default(sasrec_model_only_items, seq
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
-@pytest.mark.parametrize("backend", ["varlen", "nested"])
+@pytest.mark.parametrize("backend", ["flash", "varlen", "nested"])
 def test_fused_backends_match_padded_on_gpu(backend):
     if torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("fused backends need Ampere or newer")
@@ -166,3 +166,22 @@ def test_fused_backends_match_padded_on_gpu(backend):
         pytest.skip(f"{backend} is not available in this PyTorch build: {error}")
     expected = jagged_causal_attention(query, key, value, cu_seqlens, max_seqlen=5, backend="padded")
     torch.testing.assert_close(output, expected, rtol=2e-2, atol=2e-2)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_flash_backend_gradients_and_dropout_on_gpu():
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("the flash backend needs Ampere or newer")
+    torch.manual_seed(6)
+    cu_seqlens = torch.tensor([0, 3, 4, 9, 10], device="cuda")
+    inputs = [torch.randn(10, 2, 16, device="cuda", dtype=torch.bfloat16, requires_grad=True) for _ in range(3)]
+    grads = []
+    for backend in ("flash", "padded"):
+        output = jagged_causal_attention(*inputs, cu_seqlens, max_seqlen=5, backend=backend)
+        grads.append(torch.autograd.grad(output.float().square().sum(), inputs))
+    for actual, expected in zip(*grads):
+        torch.testing.assert_close(actual, expected, rtol=5e-2, atol=5e-2)
+    output = jagged_causal_attention(*inputs, cu_seqlens, max_seqlen=5, dropout_p=0.5, backend="flash")
+    output.float().sum().backward()
+    assert torch.isfinite(output).all()
+    assert all(torch.isfinite(tensor.grad).all() for tensor in inputs)

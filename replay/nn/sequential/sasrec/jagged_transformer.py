@@ -8,7 +8,7 @@ from replay.data.nn import TensorMap
 
 from .transformer import SasRecTransformerLayer
 
-AttentionBackend = Literal["auto", "varlen", "nested", "padded"]
+AttentionBackend = Literal["auto", "flash", "varlen", "nested", "padded"]
 
 _FUSED_DTYPES = (torch.float16, torch.bfloat16)
 
@@ -23,6 +23,10 @@ def _varlen_attn() -> tuple[Callable[..., torch.Tensor], bool] | None:
     return varlen_attn, "window_size" in inspect.signature(varlen_attn).parameters
 
 
+def _has_flash_op() -> bool:
+    return hasattr(torch.ops.aten, "_flash_attention_forward")
+
+
 def _resolve_backend(backend: AttentionBackend, query: torch.Tensor, dropout_p: float) -> str:
     if backend != "auto":
         return backend
@@ -34,6 +38,9 @@ def _resolve_backend(backend: AttentionBackend, query: torch.Tensor, dropout_p: 
         return "padded"
     if dropout_p == 0.0 and _varlen_attn() is not None:
         return "varlen"
+    if query.size(-1) <= 256 and _has_flash_op():
+        # Training (attention dropout): the same varlen flash kernel that varlen_attn wraps, with dropout.
+        return "flash"
     return "nested"
 
 
@@ -52,6 +59,24 @@ def _varlen(
     varlen_attn, has_window = found
     causal: dict[str, Any] = {"window_size": (-1, 0)} if has_window else {"is_causal": True}
     return varlen_attn(query, key, value, cu_seqlens, cu_seqlens, max_seqlen, max_seqlen, scale=scale, **causal)
+
+
+def _flash(
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    cu_seqlens: torch.Tensor,
+    max_seqlen: int,
+    dropout_p: float,
+    scale: float,
+) -> torch.Tensor:
+    # torch.nn.attention.varlen.varlen_attn has no dropout argument; the kernel under it does, and it is
+    # differentiable (its backward is registered in PyTorch's derivatives.yaml).
+    cu_seqlens = cu_seqlens.to(torch.int32)
+    query, key, value = (tensor.contiguous() for tensor in (query, key, value))
+    return torch.ops.aten._flash_attention_forward(
+        query, key, value, cu_seqlens, cu_seqlens, max_seqlen, max_seqlen, dropout_p, True, False, scale=scale
+    )[0]
 
 
 def _nested(
@@ -120,10 +145,12 @@ def jagged_causal_attention(
         ``[cu_seqlens[i], cu_seqlens[i + 1])``. Every segment must be non-empty.
     :param max_seqlen: Upper bound on the segment length.
     :param dropout_p: Attention dropout probability. Default: ``0.0``.
-    :param backend: ``"varlen"`` (``torch.nn.attention.varlen``, no dropout), ``"nested"``
-        (nested tensors + ``scaled_dot_product_attention``), ``"padded"`` (reference, any device)
-        or ``"auto"``: ``"varlen"`` / ``"nested"`` on Ampere or newer GPUs in ``float16`` / ``bfloat16``,
-        ``"padded"`` otherwise. Default: ``"auto"``.
+    :param backend: ``"varlen"`` (``torch.nn.attention.varlen``, no dropout), ``"flash"`` (the varlen
+        flash kernel under ``varlen_attn``, called directly because it also takes attention dropout),
+        ``"nested"`` (nested tensors + ``scaled_dot_product_attention``), ``"padded"`` (reference, any device)
+        or ``"auto"``: on Ampere or newer GPUs in ``float16`` / ``bfloat16``, ``"varlen"`` without dropout
+        and ``"flash"`` with it (``"nested"`` if a kernel is unavailable); ``"padded"`` otherwise.
+        Default: ``"auto"``.
     :returns: Packed attention output, same shape as ``query``.
     """
     resolved = _resolve_backend(backend, query, dropout_p)
@@ -140,6 +167,8 @@ def jagged_causal_attention(
             msg = "The 'varlen' attention backend does not support attention dropout."
             raise ValueError(msg)
         output = _varlen(query, key, value, cu_seqlens.to(torch.int32), max_seqlen, scale)
+    elif resolved == "flash":
+        output = _flash(query, key, value, cu_seqlens, max_seqlen, dropout_p, scale)
     elif resolved == "nested":
         output = _nested(query, key, value, cu_seqlens, max_seqlen, dropout_p, scale)
     else:
