@@ -12,15 +12,15 @@ from .transformer import SasRecTransformerLayer
 # On Ampere or newer GPUs (H200 here) the fused `flash` / `varlen` kernels are used. On older GPUs such as the Tesla T4 (where I ran the prototype) they are not available, so the slower `padded` path is used. The results are the same on every backend;
 # the tests check each one against `padded`.
 
-**Attention backends in `jagged_causal_attention`**
+# **Attention backends in `jagged_causal_attention`**
 
-| backend | what it is | when `auto` picks it | why it's needed |
-|---|---|---|---|
-| `flash` | PyTorch's varlen flash kernel (`torch.ops.aten._flash_attention_forward`) | training on Ampere+ GPUs, bf16/fp16 | the only packed kernel with attention dropout, which training needs; this is what makes training 1.5–2.9x faster |
-| `varlen` | `torch.nn.attention.varlen.varlen_attn`, the public wrapper of the same kernel | inference on Ampere+ GPUs, bf16/fp16 | public API, but it has no dropout argument, so it is used for inference only |
-| `nested` | nested tensors + `scaled_dot_product_attention` | Ampere+ GPUs when the two above are unavailable (older PyTorch) | public fallback; correct, but 2–5x slower than `flash` |
-| `padded` | re-pads each segment and runs SDPA with a boolean mask | CPU, pre-Ampere GPUs (T4, V100), fp32 | flash kernels exist only for Ampere+ in bf16/fp16; this path runs anywhere and is the reference the tests compare against |
-| `auto` | default: picks one of the above | always, unless set explicitly | users don't need to choose; the parameter is mainly for tests and debugging |
+# | backend | what it is | when `auto` picks it | why it's needed |
+# |---|---|---|---|
+# | `flash` | PyTorch's varlen flash kernel (`torch.ops.aten._flash_attention_forward`) | training on Ampere+ GPUs, bf16/fp16 | the only packed kernel with attention dropout, which training needs; this is what makes training 1.5–2.9x faster |
+# | `varlen` | `torch.nn.attention.varlen.varlen_attn`, the public wrapper of the same kernel | inference on Ampere+ GPUs, bf16/fp16 | public API, but it has no dropout argument, so it is used for inference only |
+# | `nested` | nested tensors + `scaled_dot_product_attention` | Ampere+ GPUs when the two above are unavailable (older PyTorch) | public fallback; correct, but 2–5x slower than `flash` |
+# | `padded` | re-pads each segment and runs SDPA with a boolean mask | CPU, pre-Ampere GPUs (T4, V100), fp32 | flash kernels exist only for Ampere+ in bf16/fp16; this path runs anywhere and is the reference the tests compare against |
+# | `auto` | default: picks one of the above | always, unless set explicitly | users don't need to choose; the parameter is mainly for tests and debugging |
 
 
 AttentionBackend = Literal["auto", "flash", "varlen", "nested", "padded"]
