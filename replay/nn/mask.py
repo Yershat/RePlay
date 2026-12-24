@@ -88,7 +88,8 @@ class DefaultAttentionMask(AttentionMaskBase):
             )
         )
 
-
+# NoAttentionMask -> just returns None. Made it a separate class so the SasRecBody is not changed at all. Otherwise , it would be cleaner to put the logic in SasRecBody class. 
+# This saves a lot of memory. 
 class NoAttentionMask(torch.nn.Module):
     """
     Attention mask builder for encoders that apply the causal and padding masks themselves,
