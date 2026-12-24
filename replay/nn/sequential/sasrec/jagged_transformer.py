@@ -191,7 +191,8 @@ class JaggedSasRecTransformerLayer(SasRecTransformerLayer):
     ``(batch_size, sequence_length, embedding_dim)``; positions that are not computed are zeros.
 
     The layer does not read ``attention_mask``: it applies the causal and padding masks itself.
-    Use it with :class:`~replay.nn.mask.NoAttentionMask` to skip building the dense
+    
+    For memory optimization use it with :class:`~replay.nn.mask.NoAttentionMask` to skip building the dense
     ``(batch_size * num_heads, sequence_length, sequence_length)`` mask.
 
     In training, the padding position right before each sequence is computed as well
@@ -202,7 +203,7 @@ class JaggedSasRecTransformerLayer(SasRecTransformerLayer):
     Example:
 
     .. code-block:: python
-
+        when training the model from scratch: 
         body = SasRecBody(
             embedder=...,
             embedding_aggregator=...,
@@ -211,7 +212,7 @@ class JaggedSasRecTransformerLayer(SasRecTransformerLayer):
             output_normalization=torch.nn.LayerNorm(64),
         )
 
-        # or switch an existing model, keeping its weights:
+        # or switch an existing model, keeping its weights :
         model.body.encoder = JaggedSasRecTransformerLayer.from_layer(model.body.encoder)
         model.body.attn_mask_builder = NoAttentionMask()
     """
